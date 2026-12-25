@@ -256,7 +256,7 @@ async function main() {
     const balance = balances.get(a.id)!;
     const pots = (POTS[a.id] ?? []).reduce((s, p) => s + p.balance, 0);
     await repo.recordBalance(a.id, { balance, total_balance: balance + pots, currency: "GBP", spend_today: 0 });
-    await repo.recordSync(a.id, { since: undefined, count: txs.filter((t) => t.account_id === a.id).length });
+    await repo.recordSync(a.id, { since: a.created, count: txs.filter((t) => t.account_id === a.id).length });
   }
 
   const config = {

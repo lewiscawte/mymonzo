@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { migrate } from "../src/db/migrations.js";
 import { createPool, type Pool } from "../src/db/pool.js";
 import { TransactionRepository } from "../src/db/repository.js";
-import { defaultSince, SyncScheduler, syncAccount } from "../src/db/sync.js";
+import { defaultSince, historyWindows, SyncScheduler, syncAccount } from "../src/db/sync.js";
 import { WebhookDispatcher } from "../src/handlers/dispatcher.js";
 import { persistTransaction } from "../src/handlers/persist.js";
 import { silentLogger } from "../src/logger.js";
@@ -15,6 +15,25 @@ import { MonzoClient } from "../src/monzo/client.js";
 import type { Account, Transaction } from "../src/monzo/types.js";
 import { MemoryTokenStore } from "../src/store/tokenStore.js";
 import { ACCOUNTS, config, fakeFetch, route, tokens, transaction } from "./helpers.js";
+
+describe("historyWindows", () => {
+  const now = new Date("2026-12-10T12:00:00Z");
+
+  it("splits long ranges into back-to-back windows, the last one open-ended", () => {
+    const windows = historyWindows("2025-01-01T09:30:00.123Z", now);
+    expect(windows).toEqual([
+      { since: "2025-01-01T09:30:00.123Z", before: "2025-06-30T09:30:00.123Z" },
+      { since: "2025-06-30T09:30:00.123Z", before: "2025-12-27T09:30:00.123Z" },
+      { since: "2025-12-27T09:30:00.123Z", before: "2026-06-25T09:30:00.123Z" },
+      { since: "2026-06-25T09:30:00.123Z" },
+    ]);
+  });
+
+  it("leaves short ranges, and anything that is not a date, as one request", () => {
+    expect(historyWindows("2026-09-12T12:00:00.000Z", now)).toEqual([{ since: "2026-09-12T12:00:00.000Z" }]);
+    expect(historyWindows("tx_123", now)).toEqual([{ since: "tx_123" }]);
+  });
+});
 
 describe("defaultSince", () => {
   const now = new Date("2026-12-10T12:00:00Z");
@@ -159,6 +178,66 @@ describe.skipIf(!url)("postgres store", () => {
     expect(overview.sync).toMatchObject([{ account_id: "acc_1", last_sync_count: 150, last_error: null }]);
   });
 
+  describe("history", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const now = new Date("2026-12-10T12:00:00Z");
+    const opened = "2024-01-01T10:00:00.500Z";
+    // One transaction a week since the account opened, plus a burst that needs a second page.
+    const weekly = Array.from({ length: 153 }, (_, i) => new Date(Date.parse(opened) + i * 7 * DAY));
+    const burst = Array.from({ length: 120 }, (_, i) => new Date(Date.UTC(2025, 2, 3, 12, i)));
+    const all = [...weekly, ...burst].sort((a, b) => +a - +b)
+      .map((created, i) => transaction({ id: `tx_h${String(i).padStart(3, "0")}`, created: created.toISOString() }));
+
+    /** Behaves like Monzo: ranges over a year are refused, no `since` means a month, and old history needs a fresh login. */
+    function monzoHistory(login: { recent: boolean }) {
+      return monzoWith([
+        route("GET", "/accounts", () => ({ body: { accounts: [{ id: "acc_1", type: "uk_business", description: "", currency: "GBP", closed: false, created: opened }] } })),
+        route("GET", "/transactions", (c) => {
+          const p = c.url.searchParams;
+          const before = p.has("before") ? Date.parse(p.get("before")!) : +now;
+          const cursor = all.find((t) => t.id === p.get("since"));
+          const since = cursor ? Date.parse(cursor.created) : p.has("since") ? Date.parse(p.get("since")!) : before - 30 * DAY;
+          if (before - since > 366 * DAY) return { status: 400, body: { code: "bad_request.invalid_time_range" } };
+          if (!login.recent && +now - since > 90 * DAY) return { status: 403, body: { code: "forbidden.verification_required", message: "Verification required" } };
+          const found = all.filter((t) => (cursor ? t.id > cursor.id : Date.parse(t.created) >= since) && Date.parse(t.created) < before);
+          return { body: { transactions: found.slice(0, Number(p.get("limit"))) } };
+        }),
+        route("GET", "/pots", () => ({ body: { pots: [] } })),
+        route("GET", "/balance", () => ({ body: { balance: 1, total_balance: 1, currency: "GBP", spend_today: 0 } })),
+      ]);
+    }
+    const stored = async () => (await pool.query("SELECT count(*)::int AS n FROM transactions")).rows[0].n;
+
+    it("loads everything since the account opened on the first sync, then only recent days", async () => {
+      const { monzo, calls } = monzoHistory({ recent: true });
+      expect(await syncAccount(monzo, repo, "acc_1", { now })).toMatchObject({ since: opened, fetched: all.length, inserted: all.length });
+      expect(await stored()).toBe(all.length);
+
+      calls.length = 0;
+      const next = await syncAccount(monzo, repo, "acc_1", { now });
+      expect(next).toMatchObject({ since: "2026-11-26T12:00:00.000Z", inserted: 0 });
+      expect(calls.filter((c) => c.url.pathname === "/transactions")).toHaveLength(1);
+    });
+
+    it("settles for the last 89 days on the first sync when the login is too old", async () => {
+      const { monzo } = monzoHistory({ recent: false });
+      const r = await syncAccount(monzo, repo, "acc_1", { now });
+      expect(r.since).toBe("2026-09-12T12:00:00.000Z");
+      expect(r.fetched).toBeGreaterThan(0);
+      expect(await stored()).toBe(all.filter((t) => t.created >= r.since).length);
+    });
+
+    it("fetches everything again with `full`, and says so when Monzo refuses", async () => {
+      const login = { recent: false };
+      const { monzo } = monzoHistory(login);
+      await syncAccount(monzo, repo, "acc_1", { now });
+      await expect(syncAccount(monzo, repo, "acc_1", { now, full: true })).rejects.toThrow(/verification_required/);
+      login.recent = true;
+      await syncAccount(monzo, repo, "acc_1", { now, full: true });
+      expect(await stored()).toBe(all.length);
+    });
+  });
+
   it("stores webhook transactions through the dispatcher", async () => {
     const { monzo } = monzoWith([route("GET", "/balance", () => ({ body: { balance: 1, total_balance: 2, currency: "GBP", spend_today: 3 } }))]);
     const d = new WebhookDispatcher({ monzo, config: config(), log: silentLogger }).onTransaction(persistTransaction(repo));
@@ -200,7 +279,7 @@ describe.skipIf(!url)("postgres store", () => {
       route("GET", "/accounts", () => ({ body: { accounts: [{ ...ACCOUNTS[2], id: "acc_1" }, { ...ACCOUNTS[0], id: "acc_j" }] } })),
       route("GET", "/transactions", (c) => c.url.searchParams.get("account_id") === "acc_j"
         ? { status: 403, body: { code: "forbidden.insufficient_permissions", message: "Approve in app" } }
-        : { body: { transactions: [transaction({ id: "tx_p" })] } }),
+        : { body: { transactions: c.url.searchParams.has("before") ? [] : [transaction({ id: "tx_p" })] } }),
       route("GET", "/pots", () => ({ body: { pots: [] } })),
       route("GET", "/balance", () => ({ body: { balance: 1, total_balance: 1, currency: "GBP", spend_today: 0 } })),
     ]);

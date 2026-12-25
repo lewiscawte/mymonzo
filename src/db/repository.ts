@@ -125,7 +125,13 @@ export class TransactionRepository {
     return rows[0]?.created ?? undefined;
   }
 
-  async recordSync(accountId: string, result: { since: string | undefined; count: number } | { error: string }) {
+  /** Whether the account has ever been synced successfully from the API. */
+  async hasSynced(accountId: string): Promise<boolean> {
+    const { rows } = await this.pool.query("SELECT 1 FROM sync_state WHERE account_id = $1 AND last_sync_at IS NOT NULL", [accountId]);
+    return rows.length > 0;
+  }
+
+  async recordSync(accountId: string, result: { since: string; count: number } | { error: string }) {
     if ("error" in result) {
       await this.pool.query(
         `INSERT INTO sync_state (account_id, last_error, last_error_at) VALUES ($1, $2, now())
@@ -138,7 +144,7 @@ export class TransactionRepository {
       `INSERT INTO sync_state (account_id, last_sync_at, last_sync_since, last_sync_count) VALUES ($1, now(), $2, $3)
        ON CONFLICT (account_id) DO UPDATE SET last_sync_at = now(), last_sync_since = excluded.last_sync_since,
          last_sync_count = excluded.last_sync_count, last_error = NULL, last_error_at = NULL`,
-      [accountId, result.since ?? null, result.count],
+      [accountId, result.since, result.count],
     );
   }
 }

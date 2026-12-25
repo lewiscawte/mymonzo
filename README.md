@@ -383,7 +383,8 @@ Monzo ──webhook──▶ serve ──upsert──▶ Postgres ──NOTIFY m
   `NOTIFY` on the `monzo_transactions` channel with a small JSON payload.
 
 The [quick start](#quick-start-local) sets it up, and `serve` creates the schema. From the command line,
-`db sync` loads transactions (`--full` for everything, within 5 minutes of connecting). Other database commands:
+`db sync` loads transactions. An account's first sync loads its whole history if you connected in the last
+5 minutes, otherwise the last 89 days; `--full` asks for the whole history again. Other database commands:
 `db migrate` (create or upgrade the schema; `serve` and `db sync` do this automatically), `db status`, and
 `db watch`, which prints transactions live as they are stored.
 
@@ -597,6 +598,8 @@ Contributions are welcome. Please open an issue to discuss larger changes first,
 - The personal API is for your own account only; it is not for building apps for other people.
 - Amounts are integers in minor units (pence); negative means money out.
 - After the first 5 minutes of a login, transaction history is limited to the last 90 days.
+- One request can list about a year of transactions at most, and only the last month if it doesn't say where to
+  start, so longer histories are fetched in 180 day windows from the day the account was opened.
 - Access tokens last about 6 hours. Only confidential clients get refresh tokens, which are single use.
 
 ## License

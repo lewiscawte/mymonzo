@@ -917,9 +917,9 @@ function setupView() {
         body: () => [
           full
             ? h("p", {}, "Monzo only shares history older than 90 days in the ", h("strong", { text: "first 5 minutes" }), " after you connect, so import everything now.")
-            : h("p", { text: "Load the last 90 days now. For older history, connect again and import straight away, or import Monzo's CSV export from Settings." }),
+            : h("p", { text: "Load your transactions now. If you connected more than 5 minutes ago, Monzo only shares the last 90 days. For older history, connect again and import straight away, or import Monzo's CSV export from Settings." }),
           h("div", { class: "setting-actions" },
-            actionButton(full ? "Import full history" : "Load last 90 days", async () => {
+            actionButton(full ? "Import full history" : "Load transactions", async () => {
               const r = await api("/api/sync", { method: "POST", body: { full } });
               const failed = r.sync.filter((x) => x.last_error);
               toast(failed.length ? `Some accounts failed: ${failed.map((x) => x.last_error).join("; ")}` : "Transactions loaded.");

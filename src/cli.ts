@@ -51,7 +51,8 @@ Database (needs DATABASE_URL)
   db migrate                    Create or upgrade the schema
   db sync [--since ISO] [--full]
                                 Pull transactions, pots and balance from the API into Postgres.
-                                Default: the last 89 days on first run, then a 14 day re-read.
+                                Default: all history on first run (the last 89 days if you logged
+                                in more than 5 minutes ago), then a 14 day re-read.
                                 --full fetches all history (only within 5 minutes of login)
   db import <file.csv> [--dry-run]
                                 Import a Monzo CSV export (the auto-export Google Sheet's
@@ -293,7 +294,7 @@ async function main(argv: string[]): Promise<void> {
                 reconcileDays: config.syncReconcileDays,
                 account: a,
               });
-              console.log(`${accountLabel(a)} (${a.id}): synced since ${r.since ?? "the beginning"}: ${r.fetched} fetched, ${r.inserted} new, ${r.updated} changed.`);
+              console.log(`${accountLabel(a)} (${a.id}): synced since ${r.since}: ${r.fetched} fetched, ${r.inserted} new, ${r.updated} changed.`);
             }
             return;
           }

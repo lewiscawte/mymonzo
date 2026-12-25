@@ -22,6 +22,11 @@ export class MonzoApiError extends Error {
     return this.status === 403 && (this.code?.startsWith("forbidden.insufficient_permissions") ?? false);
   }
 
+  /** Asked for transactions older than 90 days, more than 5 minutes after the user logged in. */
+  get needsRecentLogin(): boolean {
+    return this.status === 403 && (this.code?.startsWith("forbidden.verification_required") ?? false);
+  }
+
   get isUnauthorized(): boolean {
     return this.status === 401;
   }
